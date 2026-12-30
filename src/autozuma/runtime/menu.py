@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -27,6 +27,8 @@ class AdventureMenuParams:
     click_cooldown: float = 2.0
     target_x_ratio: float = 251.0 / 640.0
     target_y_ratio: float = 335.0 / 480.0
+    from_title: bool = False
+    resume: bool = False
 
 
 @dataclass(frozen=True)
@@ -35,7 +37,7 @@ class AdventureMenuFrameResult:
 
     state: AdventureMenuState
     detected: bool = False
-    command: Command = Command(command_type=CommandType.NO_OP)
+    command: Command = field(default_factory=lambda: Command(command_type=CommandType.NO_OP))
 
 
 _ADVENTURE_TITLE_ROI_640X480 = (10, 180, 0, 70)
@@ -68,20 +70,29 @@ def run_adventure_menu_frame(
             _scaled_crop(frame_bgr, _PLAY_BUTTON_ROI_640X480),
             field_name="adventure_menu_play",
         )
+        introductory = (
+            _start_adventure_target(frame_bgr, reader, resume=params.resume)
+            if params.from_title and frame_bgr.shape[:2] == (480, 640)
+            else None
+        )
     except Exception:  # noqa: BLE001 - menu OCR must not terminate the game loop.
         return AdventureMenuFrameResult(state=polled_state)
 
-    if "ADVENTURE" not in _letters(adventure.text) or "PLAY" not in _letters(play.text):
+    target = None
+    if "ADVENTURE" in _letters(adventure.text) and "PLAY" in _letters(play.text):
+        height, width = frame_bgr.shape[:2]
+        target = Point(
+            x=round(width * params.target_x_ratio),
+            y=round(height * params.target_y_ratio),
+        )
+    else:
+        target = introductory
+    if target is None:
         return AdventureMenuFrameResult(state=polled_state)
 
     if current_time - state.last_click_time < max(0.0, params.click_cooldown):
         return AdventureMenuFrameResult(state=polled_state, detected=True)
 
-    height, width = frame_bgr.shape[:2]
-    target = Point(
-        x=round(width * params.target_x_ratio),
-        y=round(height * params.target_y_ratio),
-    )
     return AdventureMenuFrameResult(
         state=AdventureMenuState(
             last_poll_time=current_time,
@@ -93,6 +104,30 @@ def run_adventure_menu_frame(
             primary_target=target,
         ),
     )
+
+
+def _start_adventure_target(
+    frame: np.ndarray, reader: StatsOcrReader, *, resume: bool = False
+) -> Point | None:
+    """Require two independent text anchors for each introductory screen."""
+
+    def read(x: int, y: int, w: int, h: int) -> str:
+        result = reader.recognize(frame[y : y + h, x : x + w], field_name="title_menu")
+        return _letters(result.text) if result.confidence >= 0.65 else ""
+
+    if "CONTINUE" in read(204, 117, 234, 40):
+        if resume and "CONTINUE" in read(210, 327, 90, 19):
+            return Point(250, 340)
+        return None
+    if "GETREADY" in read(207, 116, 232, 41):
+        if resume and read(300, 171, 48, 22) == "GO":
+            return Point(323, 184)
+        return None
+    if "CLICKHERETOPLAY" in read(202, 440, 247, 24) and "DELUXE" in read(204, 151, 226, 59):
+        return Point(320, 450)
+    if "ADVENT" in read(461, 78, 126, 52) and "OPTIONS" in read(450, 240, 140, 52):
+        return Point(520, 105)
+    return None
 
 
 def _scaled_crop(

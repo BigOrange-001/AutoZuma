@@ -133,6 +133,7 @@ class BallEntity:
     track_idx: int
     color: str
     visibility_region: int = 0
+    powerup: str | None = None
 
 
 @dataclass(frozen=True)
@@ -157,6 +158,7 @@ class LauncherState:
     next_position: Point | None
     angle_degrees: float | None = None
     confidence: float | None = None
+    accuracy_beam: bool = False
 
 
 @dataclass(frozen=True)
@@ -185,10 +187,13 @@ class TargetCandidate:
     coin_x: float | None = None
     coin_y: float | None = None
     delay_ms: int = 0
+    hit_quality: float = 0.0
+    depends_on_previous: bool = False
 
 
 class CommandType(Enum):
     NO_OP = "no_op"
+    SWAP = "swap"
     SHOOT = "shoot"
     DOUBLE_SHOOT = "double_shoot"
     UI_CLICK = "ui_click"

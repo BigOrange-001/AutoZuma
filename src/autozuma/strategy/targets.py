@@ -19,8 +19,8 @@ from autozuma.strategy.actions import (
     is_deadzone_locked,
 )
 from autozuma.strategy.aiming import BallAim, aim_at_ball_entities
+from autozuma.strategy.chain import adjacent, cascade
 from autozuma.strategy.line_of_sight import reachable_entities
-from autozuma.vision.clusters import MAX_CLUSTER_TRACK_IDX_GAP
 from autozuma.vision.colors import UNKNOWN_COLOR
 
 ELIM_TARGET = "ELIM"
@@ -119,7 +119,6 @@ def score_basic_targets_for_color(
             clusters=world_state.clusters,
             cluster_idx=cluster_idx,
             track=track,
-            target_color=target_color,
             frog_pivot=level.topology.frog_pivot,
             ball_aim=ball_aim,
             reachable_count=len(reachable),
@@ -142,7 +141,6 @@ def _score_cluster(
     clusters: tuple[Cluster, ...],
     cluster_idx: int,
     track: TrackGeometry,
-    target_color: str,
     frog_pivot: Point,
     ball_aim: BallAim,
     reachable_count: int,
@@ -155,7 +153,6 @@ def _score_cluster(
     target_type, base_score, combo_depth = _classify_target(
         clusters=clusters,
         cluster_idx=cluster_idx,
-        target_color=target_color,
         params=params,
     )
     distance = math.hypot(aim_point.x - frog_pivot.x, aim_point.y - frog_pivot.y)
@@ -227,92 +224,43 @@ def _is_action_locked(
 def _classify_target(
     clusters: tuple[Cluster, ...],
     cluster_idx: int,
-    target_color: str,
     params: TargetScoringParams,
 ) -> tuple[str, float, int]:
     cluster = clusters[cluster_idx]
     if cluster.size < 2:
         return PAIR_TARGET, params.pair_priority, 0
 
-    combo_depth = _potential_combo_depth(clusters, cluster_idx) - 1
-    max_other_depth = _max_nearby_other_combo_depth(clusters, cluster_idx)
-    if max_other_depth > combo_depth + 1:
-        # Keep the prototype's low priority without changing the semantic target
-        # type: PAIR is reserved for a real single-ball insertion.
-        return ELIM_TARGET, params.pair_priority, 0
-    if combo_depth >= 1:
-        return COMBO_TARGET, params.combo_priority, combo_depth
-    if _is_rollback_elimination(clusters, cluster_idx, target_color):
-        return ROLLBACK_ELIM_TARGET, params.rollback_elim_priority, 0
-    return ELIM_TARGET, params.elim_priority, 0
+    outcome = cascade(clusters, cluster_idx)
+    if outcome.depth:
+        kind, score = COMBO_TARGET, params.combo_priority
+    elif outcome.pair_color:
+        kind, score = ROLLBACK_ELIM_TARGET, params.rollback_elim_priority
+    else:
+        kind, score = ELIM_TARGET, params.elim_priority
 
-
-def _potential_combo_depth(clusters: tuple[Cluster, ...], cluster_idx: int) -> int:
-    depth = 1
-    left_idx = cluster_idx - 1
-    right_idx = cluster_idx + 1
-    left_boundary = clusters[cluster_idx]
-    right_boundary = clusters[cluster_idx]
-    while True:
-        left_idx = _previous_known_cluster_idx(clusters, left_idx)
-        right_idx = _next_known_cluster_idx(clusters, right_idx)
-        if left_idx is None or right_idx is None:
-            break
-
-        left = clusters[left_idx]
-        right = clusters[right_idx]
-        target = clusters[cluster_idx]
-        if (
-            _clusters_are_adjacent(left, left_boundary)
-            and _clusters_are_adjacent(right_boundary, right)
-            and left.track_id == right.track_id == target.track_id
-            and left.visibility_region == right.visibility_region == target.visibility_region
-            and left.color == right.color
-            and left.size + right.size >= 3
-        ):
-            depth += 1
-            left_boundary = left
-            right_boundary = right
-            left_idx -= 1
-            right_idx += 1
-            continue
-        break
-    return depth
+    if _max_nearby_other_combo_depth(clusters, cluster_idx) > outcome.depth:
+        # A player's priority order may put pairing above elimination. Protect
+        # a better chain without ever promoting the competing shot or losing
+        # information needed by the post-shot locks.
+        score = min(params.pair_priority, score * 0.35)
+    return kind, score, outcome.depth
 
 
 def _max_nearby_other_combo_depth(clusters: tuple[Cluster, ...], cluster_idx: int) -> int:
     max_depth = 0
-    for other_idx, other_cluster in enumerate(clusters):
-        if other_idx == cluster_idx:
-            continue
-        if other_cluster.color == UNKNOWN_COLOR:
-            continue
-        if abs(other_idx - cluster_idx) <= 4 and other_cluster.size >= 2:
-            max_depth = max(max_depth, _potential_combo_depth(clusters, other_idx))
+    for direction in (-1, 1):
+        previous = cluster_idx
+        for _ in range(4):
+            other = previous + direction
+            if not 0 <= other < len(clusters):
+                break
+            lo = min(other, previous)
+            if not adjacent(clusters[lo], clusters[lo + 1]):
+                break
+            if clusters[other].size >= 2:
+                max_depth = max(max_depth, cascade(clusters, other).depth)
+            previous = other
     return max_depth
-
-
-def _is_rollback_elimination(
-    clusters: tuple[Cluster, ...],
-    cluster_idx: int,
-    target_color: str,
-) -> bool:
-    left_idx = _previous_known_cluster_idx(clusters, cluster_idx - 1)
-    right_idx = _next_known_cluster_idx(clusters, cluster_idx + 1)
-    if left_idx is None or right_idx is None:
-        return False
-
-    cluster = clusters[cluster_idx]
-    left = clusters[left_idx]
-    right = clusters[right_idx]
-    return (
-        _clusters_are_adjacent(left, cluster)
-        and _clusters_are_adjacent(cluster, right)
-        and left.track_id == right.track_id == cluster.track_id
-        and left.visibility_region == right.visibility_region == cluster.visibility_region
-        and left.color == right.color
-        and left.color != target_color
-    )
 
 
 def _is_adjacent_to_same_color_cluster(
@@ -320,43 +268,17 @@ def _is_adjacent_to_same_color_cluster(
     cluster_idx: int,
     target_color: str,
 ) -> bool:
-    left_idx = _previous_known_cluster_idx(clusters, cluster_idx - 1)
-    if left_idx is not None:
-        left = clusters[left_idx]
-        if (
-            _clusters_are_adjacent(left, clusters[cluster_idx])
-            and left.color == target_color
-        ):
-            return True
-
-    right_idx = _next_known_cluster_idx(clusters, cluster_idx + 1)
-    if right_idx is not None:
-        right = clusters[right_idx]
-        if (
-            _clusters_are_adjacent(clusters[cluster_idx], right)
-            and right.color == target_color
-        ):
-            return True
-    return False
-
-
-def _previous_known_cluster_idx(clusters: tuple[Cluster, ...], start_idx: int) -> int | None:
-    if start_idx < 0 or clusters[start_idx].color == UNKNOWN_COLOR:
-        return None
-    return start_idx
-
-
-def _next_known_cluster_idx(clusters: tuple[Cluster, ...], start_idx: int) -> int | None:
-    if start_idx >= len(clusters) or clusters[start_idx].color == UNKNOWN_COLOR:
-        return None
-    return start_idx
-
-
-def _clusters_are_adjacent(left: Cluster, right: Cluster) -> bool:
+    current = clusters[cluster_idx]
+    if (
+        cluster_idx
+        and clusters[cluster_idx - 1].color == target_color
+        and adjacent(clusters[cluster_idx - 1], current)
+    ):
+        return True
     return (
-        left.track_id == right.track_id
-        and left.visibility_region == right.visibility_region
-        and 0 <= right.start_idx - left.end_idx < MAX_CLUSTER_TRACK_IDX_GAP
+        cluster_idx + 1 < len(clusters)
+        and clusters[cluster_idx + 1].color == target_color
+        and adjacent(current, clusters[cluster_idx + 1])
     )
 
 

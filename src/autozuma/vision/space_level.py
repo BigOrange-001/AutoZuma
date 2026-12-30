@@ -32,7 +32,9 @@ SPACE_MIN_BRIGHT_PURPLE_FRACTION = 0.25
 SPACE_MIN_DARK_FRACTION = 0.10
 
 
-def detect_space_level(frame_bgr: np.ndarray) -> LevelDetectionResult | None:
+def detect_space_level(
+    frame_bgr: np.ndarray, *, verified_final: bool = False
+) -> LevelDetectionResult | None:
     """Recognize an active unscaled space-level client frame by palette ratios."""
     if frame_bgr.shape[:2] != (SPACE_FRAME_HEIGHT, SPACE_FRAME_WIDTH):
         return None
@@ -65,9 +67,14 @@ def detect_space_level(frame_bgr: np.ndarray) -> LevelDetectionResult | None:
     )
     dark_fraction = float(np.mean(value <= SPACE_DARK_MAX_VALUE))
 
+    # The moving nebula periodically fades. Permit a dimmer purple band
+    # only on a previously identified final board with a trusted HUD label.
+    bright_threshold = SPACE_MIN_BRIGHT_PURPLE_FRACTION
+    if verified_final and purple_fraction >= 0.38 and dark_fraction >= 0.13:
+        bright_threshold = 0.17
     if (
         purple_fraction < SPACE_MIN_PURPLE_FRACTION
-        or bright_purple_fraction < SPACE_MIN_BRIGHT_PURPLE_FRACTION
+        or bright_purple_fraction < bright_threshold
         or dark_fraction < SPACE_MIN_DARK_FRACTION
     ):
         return None

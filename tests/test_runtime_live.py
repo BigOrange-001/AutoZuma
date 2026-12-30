@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 from autozuma.control.win32_executor import WindowRect
+from autozuma.runtime.host import StaticHostFrameParams
 from autozuma.runtime.live import (
     LiveStaticSessionContext,
     LiveStaticSessionParams,
@@ -8,7 +9,6 @@ from autozuma.runtime.live import (
 )
 from autozuma.runtime.session import StaticSessionParams
 from autozuma.runtime.static_runtime import StaticRuntimeFrameParams
-from autozuma.runtime.host import StaticHostFrameParams
 
 
 def test_run_live_static_session_frame_captures_window_and_runs_session(monkeypatch):

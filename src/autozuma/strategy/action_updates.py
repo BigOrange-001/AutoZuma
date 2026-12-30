@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from bisect import bisect_left, bisect_right
+from dataclasses import dataclass, field, replace
 
 from autozuma.core.models import (
-    Cluster,
     Command,
     CommandType,
     LevelRuntimeAssets,
@@ -21,10 +21,12 @@ from autozuma.strategy.actions import (
     add_virtual_ball,
     prune_action_tracker_state,
 )
+from autozuma.strategy.chain import cascade
 from autozuma.strategy.coins import BREAKTHROUGH_COIN_TARGET, DIRECT_COIN_TARGET
 from autozuma.strategy.discard import DISCARD_TARGET
+from autozuma.strategy.motion import Flight, TrackMotion, contact_delay
+from autozuma.strategy.opening import PendingShot
 from autozuma.strategy.targets import COMBO_TARGET, ELIM_TARGET, PAIR_TARGET, ROLLBACK_ELIM_TARGET
-from autozuma.vision.clusters import MAX_CLUSTER_TRACK_IDX_GAP
 from autozuma.vision.coins import CoinTrackerState, lock_coin
 from autozuma.vision.colors import UNKNOWN_COLOR
 
@@ -38,6 +40,10 @@ class CommandOutcomeState:
     last_swap_time: float = 0.0
     next_fire_ready_time: float = 0.0
     last_fire_time: float = 0.0
+    motion: TrackMotion | None = None
+    pending_shot: PendingShot | None = None
+    swap_expected: str | None = None
+    flights: tuple[Flight, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -58,6 +64,7 @@ class CommandOutcomeParams:
     direct_coin_lock_duration: float = 1.0
     breakthrough_coin_lock_duration: float = 2.0
     breakthrough_delay: float = 0.25
+    speedrun: bool = False
 
 
 def apply_command_outcome(
@@ -71,27 +78,35 @@ def apply_command_outcome(
     params: CommandOutcomeParams = CommandOutcomeParams(),
 ) -> CommandOutcomeState:
     """Return updated pure runtime state after a command has been selected."""
+    if command.command_type is CommandType.SWAP:
+        return replace(
+            state,
+            last_swap_time=current_time,
+            swap_expected=world_state.launcher.next_ball if params.speedrun else None,
+            next_fire_ready_time=max(state.next_fire_ready_time, current_time + 0.055),
+        )
     action_tracker = prune_action_tracker_state(state.action_tracker, current_time)
     coin_tracker = _prune_coin_locks(state.coin_tracker, current_time)
 
     if command.command_type in {CommandType.NO_OP, CommandType.UI_CLICK}:
-        return CommandOutcomeState(
+        return replace(
+            state,
             action_tracker=action_tracker,
             coin_tracker=coin_tracker,
-            last_swap_time=state.last_swap_time,
-            next_fire_ready_time=state.next_fire_ready_time,
-            last_fire_time=state.last_fire_time,
         )
 
     is_swapping = command.command_type in {
         CommandType.SWAP_SHOOT,
         CommandType.SWAP_DOUBLE_SHOOT,
     }
+    if state.pending_shot is not None or state.swap_expected is not None:
+        state = replace(state, pending_shot=None, swap_expected=None)
     swap_extra = params.swap_fire_extra_delay if is_swapping else 0.0
     last_swap_time = current_time if is_swapping else state.last_swap_time
 
     if selected_target is None:
-        return CommandOutcomeState(
+        return replace(
+            state,
             action_tracker=action_tracker,
             coin_tracker=coin_tracker,
             last_swap_time=last_swap_time,
@@ -104,7 +119,63 @@ def apply_command_outcome(
         target=Point(x=selected_target.x, y=selected_target.y),
         bullet_speed=params.bullet_speed,
     )
+    if params.speedrun:
+        travel_time = contact_delay(travel_time * params.bullet_speed, params.bullet_speed)
     fired_color = _fired_color(world_state, is_swapping)
+    if params.speedrun and not is_swapping and fired_color != UNKNOWN_COLOR:
+        flight = Flight(
+            current_time,
+            fired_color,
+            Point(selected_target.x, selected_target.y),
+            params.bullet_speed,
+            selected_target
+            if selected_target.target_type in {COMBO_TARGET, ROLLBACK_ELIM_TARGET, ELIM_TARGET}
+            else None,
+        )
+        state = replace(state, flights=(*state.flights[-4:], flight))
+
+    if params.speedrun and selected_target.target_type in {
+        COMBO_TARGET,
+        ROLLBACK_ELIM_TARGET,
+        ELIM_TARGET,
+        PAIR_TARGET,
+    }:
+        # A cascade blocks its own footprint, not the whole board. Pair shots
+        # are confirmed by the next observations rather than counting an
+        # unconfirmed projectile as an extra ball.
+        lock_time = travel_time + swap_extra + min(params.soft_lock_ttl, 0.12)
+        if selected_target.target_type == PAIR_TARGET:
+            lock_time = max(0.05, travel_time + swap_extra - 0.025)
+        if selected_target.target_type in {COMBO_TARGET, ROLLBACK_ELIM_TARGET}:
+            lock_time += min(0.65, 0.18 + selected_target.combo_depth * params.combo_hang_mult)
+        action_tracker = _lock_observed_run(
+            action_tracker,
+            selected_target,
+            world_state,
+            level,
+            current_time,
+            lock_time,
+            travel_time + swap_extra,
+        )
+        pending = None
+        if (
+            not selected_target.depends_on_previous
+            and selected_target.hit_quality >= 0.88
+            and fired_color != UNKNOWN_COLOR
+            and not is_swapping
+        ):
+            pending = PendingShot(
+                selected_target, fired_color, current_time, current_time + travel_time
+            )
+        return replace(
+            state,
+            pending_shot=pending,
+            action_tracker=action_tracker,
+            coin_tracker=coin_tracker,
+            last_swap_time=last_swap_time,
+            next_fire_ready_time=current_time + params.fire_cooldown + swap_extra,
+            last_fire_time=current_time,
+        )
 
     match selected_target.target_type:
         case target_type if target_type == BREAKTHROUGH_COIN_TARGET:
@@ -236,7 +307,8 @@ def apply_command_outcome(
             )
             next_fire_ready_time = current_time + params.fire_cooldown + swap_extra
 
-    return CommandOutcomeState(
+    return replace(
+        state,
         action_tracker=action_tracker,
         coin_tracker=coin_tracker,
         last_swap_time=last_swap_time,
@@ -379,8 +451,7 @@ def _track_visibility_region_bounds(
             start_idx -= 1
         end_idx = clamped_idx
         while (
-            end_idx + 1 < len(track.points)
-            and track.visibility_region_ids[end_idx + 1] == region
+            end_idx + 1 < len(track.points) and track.visibility_region_ids[end_idx + 1] == region
         ):
             end_idx += 1
         return start_idx, end_idx
@@ -406,8 +477,7 @@ def _bounded_cluster_lock_range(
     bounds = _track_visibility_region_bounds(level, track_id, track_idx)
     if bounds is None:
         has_track_geometry = any(
-            track.track_id == track_id and bool(track.points)
-            for track in level.geometry.tracks
+            track.track_id == track_id and bool(track.points) for track in level.geometry.tracks
         )
         return None if has_track_geometry else (requested_start_idx, requested_end_idx)
     region_start_idx, region_end_idx = bounds
@@ -417,47 +487,65 @@ def _bounded_cluster_lock_range(
     )
 
 
+def _lock_observed_run(
+    state: ActionTrackerState,
+    target: TargetCandidate,
+    world: WorldState,
+    level: LevelRuntimeAssets,
+    now: float,
+    duration: float,
+    contact: float,
+) -> ActionTrackerState:
+    center = _target_cluster_index(target, world)
+    track = next((t for t in level.geometry.tracks if t.track_id == target.track_id), None)
+    if center is None or track is None or target.track_idx is None:
+        return state
+    groups = world.clusters
+    distances = track.cumulative_distances
+    depth = cascade(groups, center, track).depth
+    left, right = groups[center - depth], groups[center + depth]
+    if not 0 <= left.start_idx <= right.end_idx < len(distances):
+        return state
+    behind, ahead = (21.0, 25.0) if not depth else (35.0, 54.0)
+    start = bisect_left(distances, distances[left.start_idx] - behind)
+    end = bisect_right(distances, distances[right.end_idx] + ahead) - 1
+    regions = track.visibility_region_ids
+    if len(regions) == len(distances):
+        while start < left.start_idx and regions[start] != left.visibility_region:
+            start += 1
+        while end > right.end_idx and regions[end] != right.visibility_region:
+            end -= 1
+    state = add_cluster_lock(state, track.track_id, start, end, now, duration)
+    # Debris stays the original color for several tenths of a second. Other
+    # colors rolling back through the cleared space are legitimate targets.
+    if target.target_type != PAIR_TARGET and duration < contact + 0.48:
+        group = groups[center]
+        state = add_cluster_lock(
+            state,
+            track.track_id,
+            max(start, bisect_left(distances, distances[group.start_idx] - 24)),
+            min(end, bisect_right(distances, distances[group.end_idx] + 42) - 1),
+            now,
+            contact + 0.48,
+            color=group.color,
+        )
+    return add_deadzone(state, Point(target.x, target.y), now, duration)
+
+
 def _combo_chain_cluster_indices(
     world_state: WorldState,
     target_cluster_idx: int,
 ) -> tuple[int, ...]:
-    clusters = world_state.clusters
-    target = clusters[target_cluster_idx]
-    chain_indices: list[int] = []
-    left_idx = target_cluster_idx - 1
-    right_idx = target_cluster_idx + 1
-    left_boundary = target
-    right_boundary = target
-
-    while True:
-        left_idx = _previous_known_cluster_idx(world_state, left_idx)
-        right_idx = _next_known_cluster_idx(world_state, right_idx)
-        if left_idx is None or right_idx is None:
-            break
-
-        left = clusters[left_idx]
-        right = clusters[right_idx]
-        if (
-            _clusters_are_adjacent(left, left_boundary)
-            and _clusters_are_adjacent(right_boundary, right)
-            and left.track_id == right.track_id == target.track_id
-            and left.visibility_region == right.visibility_region == target.visibility_region
-            and left.color == right.color
-            and left.size + right.size >= 3
-        ):
-            chain_indices.append(right_idx)
-            left_boundary = left
-            right_boundary = right
-            left_idx -= 1
-            right_idx += 1
-            continue
-        break
-
-    return tuple(chain_indices)
+    depth = cascade(world_state.clusters, target_cluster_idx).depth
+    return tuple(range(target_cluster_idx + 1, target_cluster_idx + 1 + depth))
 
 
 def _target_cluster_index(target: TargetCandidate, world_state: WorldState) -> int | None:
-    if target.track_id is None or target.cluster_start_idx is None or target.cluster_end_idx is None:
+    if (
+        target.track_id is None
+        or target.cluster_start_idx is None
+        or target.cluster_end_idx is None
+    ):
         return None
     for idx, cluster in enumerate(world_state.clusters):
         if (
@@ -471,29 +559,6 @@ def _target_cluster_index(target: TargetCandidate, world_state: WorldState) -> i
         ):
             return idx
     return None
-
-
-def _previous_known_cluster_idx(world_state: WorldState, start_idx: int) -> int | None:
-    if start_idx < 0 or world_state.clusters[start_idx].color == UNKNOWN_COLOR:
-        return None
-    return start_idx
-
-
-def _next_known_cluster_idx(world_state: WorldState, start_idx: int) -> int | None:
-    if (
-        start_idx >= len(world_state.clusters)
-        or world_state.clusters[start_idx].color == UNKNOWN_COLOR
-    ):
-        return None
-    return start_idx
-
-
-def _clusters_are_adjacent(left: Cluster, right: Cluster) -> bool:
-    return (
-        left.track_id == right.track_id
-        and left.visibility_region == right.visibility_region
-        and 0 <= right.start_idx - left.end_idx < MAX_CLUSTER_TRACK_IDX_GAP
-    )
 
 
 def _travel_time(frog_pivot: Point, target: Point, bullet_speed: float) -> float:

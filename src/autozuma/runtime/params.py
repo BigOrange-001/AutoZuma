@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from autozuma.runtime.modes import RuntimeMode, RuntimeModeState
 
@@ -13,11 +13,15 @@ class RuntimeParameterResolver:
     """Resolve prototype-style strategy parameters for the active runtime mode."""
 
     values: Mapping[str, float]
+    _keys: dict[str, float] = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "_keys", _normalize_values(self.values))
 
     def get(self, key: str, mode: RuntimeMode | RuntimeModeState) -> float:
         """Resolve a parameter using R/E/N prefixes with prototype fallback behavior."""
         active_mode = mode.mode if isinstance(mode, RuntimeModeState) else mode
-        normalized = _normalize_values(self.values)
+        normalized = self._keys
         normalized_key = key.upper()
         search_key = f"{_mode_prefix(active_mode)}_{normalized_key}"
         if search_key in normalized:

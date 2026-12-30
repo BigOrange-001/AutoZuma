@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from itertools import pairwise
 
 from autozuma.core.models import (
     LevelGeometry,
@@ -34,42 +35,90 @@ def centripetal_catmull_rom(
     t3 = _next_t(t2, p2, p3)
 
     return tuple(
-        _catmull_rom_point(p0, p1, p2, p3, t0, t1, t2, t3, t)
-        for t in _linspace(t1, t2, samples)
+        _catmull_rom_point(p0, p1, p2, p3, t0, t1, t2, t3, t) for t in _linspace(t1, t2, samples)
     )
+
+
+def _clamped_tangents(nodes: tuple[TrackControlPoint, ...]) -> list[Point]:
+    """Uniform cubic spline through the nodes with zero velocity at both ends."""
+    # C2 continuity gives D[i-1] + 4*D[i] + D[i+1] = 3*(P[i+1] - P[i-1]).
+    # Solve the tridiagonal system for both coordinates in two linear passes.
+    slopes = [Point(0, 0)] * len(nodes)
+    upper = [0.0] * len(nodes)
+    for i in range(1, len(nodes) - 1):
+        upper[i] = 1.0 / (4.0 - upper[i - 1])
+        before, after = nodes[i - 1], nodes[i + 1]
+        slopes[i] = Point(
+            (3 * (after.x - before.x) - slopes[i - 1].x) * upper[i],
+            (3 * (after.y - before.y) - slopes[i - 1].y) * upper[i],
+        )
+    for i in range(len(nodes) - 2, 0, -1):
+        slopes[i] = Point(
+            slopes[i].x - upper[i] * slopes[i + 1].x,
+            slopes[i].y - upper[i] * slopes[i + 1].y,
+        )
+    return slopes
+
+
+def _hermite_segment(
+    start: Point, end: Point, u: Point, v: Point, samples: int
+) -> tuple[Point, ...]:
+    points = []
+    for t in _linspace(0.0, 1.0, samples):
+        a = t * t * (3 - 2 * t)
+        b, c = t * (1 - t) ** 2, t * t * (1 - t)
+        points.append(
+            Point(
+                start.x + a * (end.x - start.x) + b * u.x - c * v.x,
+                start.y + a * (end.y - start.y) + b * u.y - c * v.y,
+            )
+        )
+    return tuple(points)
 
 
 def build_track_geometry(
     track_id: int,
     control_points: tuple[TrackControlPoint, ...],
     samples_per_segment: int = 100,
+    *,
+    clamped: bool = False,
 ) -> TrackGeometry:
     if len(control_points) < 2:
         raise ValueError("control_points must contain at least 2 points")
+    if samples_per_segment < 2:
+        raise ValueError("samples_per_segment must be at least 2")
 
     extended = _extend_endpoints(control_points)
+    tangents = _clamped_tangents(control_points) if clamped else None
     dense_points: list[Point] = []
     visibility_region_ids: list[int] = []
     visible_region = 0
     previous_segment_was_occluded = False
     for index in range(len(extended) - 3):
-        segment = centripetal_catmull_rom(
-            extended[index],
-            extended[index + 1],
-            extended[index + 2],
-            extended[index + 3],
-            samples=samples_per_segment,
-        )
+        if tangents is not None:
+            segment = _hermite_segment(
+                control_points[index],
+                control_points[index + 1],
+                tangents[index],
+                tangents[index + 1],
+                samples_per_segment,
+            )
+        else:
+            segment = centripetal_catmull_rom(
+                extended[index],
+                extended[index + 1],
+                extended[index + 2],
+                extended[index + 3],
+                samples=samples_per_segment,
+            )
         dense_points.extend(segment)
-        segment_is_occluded = _is_occluded_segment(
-            control_points[index],
-            control_points[index + 1],
-        )
+        # The flag describes the segment arriving at this control point.
+        # Using either endpoint erases the entire first segment past the exit.
+        segment_is_occluded = control_points[index + 1].flag == OCCLUDED_CONTROL_POINT_FLAG
         if previous_segment_was_occluded and not segment_is_occluded:
             visible_region += 1
         visibility_region_ids.extend(
-            [OCCLUDED_VISIBILITY_REGION if segment_is_occluded else visible_region]
-            * len(segment)
+            [OCCLUDED_VISIBILITY_REGION if segment_is_occluded else visible_region] * len(segment)
         )
         previous_segment_was_occluded = segment_is_occluded
 
@@ -89,7 +138,12 @@ def build_level_geometry(
     return LevelGeometry(
         level_id=topology.level_id,
         tracks=tuple(
-            build_track_geometry(track_id, track, samples_per_segment=samples_per_segment)
+            build_track_geometry(
+                track_id,
+                track,
+                samples_per_segment=samples_per_segment,
+                clamped=topology.level_id == "space",
+            )
             for track_id, track in enumerate(topology.tracks)
         ),
     )
@@ -97,17 +151,6 @@ def build_level_geometry(
 
 def _next_t(t_start: float, p_start: Point, p_end: Point) -> float:
     return t_start + math.sqrt(_distance(p_start, p_end))
-
-
-def _is_occluded_segment(
-    start: TrackControlPoint,
-    end: TrackControlPoint,
-) -> bool:
-    """Return whether a source segment belongs to a tunnel/hidden track section."""
-    return (
-        start.flag == OCCLUDED_CONTROL_POINT_FLAG
-        or end.flag == OCCLUDED_CONTROL_POINT_FLAG
-    )
 
 
 def _distance(a: Point, b: Point) -> float:
@@ -167,7 +210,7 @@ def _cumulative_distances(points: tuple[Point, ...]) -> tuple[float, ...]:
 
     distances = [0.0]
     total = 0.0
-    for previous, current in zip(points, points[1:]):
+    for previous, current in pairwise(points):
         total += _distance(previous, current)
         distances.append(total)
     return tuple(distances)

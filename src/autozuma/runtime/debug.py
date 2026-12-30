@@ -15,6 +15,7 @@ from autozuma.control.execution import ExecutionPlan
 from autozuma.core.models import Cluster, Command, LevelDetectionResult, Point, TargetCandidate
 from autozuma.decision.static_frame import StaticFrameDecisionResult
 from autozuma.runtime.session import StaticSessionFrameResult, StaticSessionPhase
+from autozuma.vision.image_io import write_bgr_image
 
 
 class DebugOutputSink(Protocol):
@@ -26,7 +27,7 @@ class DebugOutputSink(Protocol):
         frame_bgr: np.ndarray,
         session_result: StaticSessionFrameResult,
         current_time: float,
-    ) -> "DebugOutputResult":
+    ) -> DebugOutputResult:
         """Write debug evidence for one captured frame."""
 
 
@@ -57,7 +58,7 @@ class FileDebugOutputSink:
             current_time=current_time,
             level_id=session_result.state.level_id,
         )
-        _write_bgr_image(overlay_path, render_static_session_overlay(frame_bgr, session_result))
+        write_bgr_image(overlay_path, render_static_session_overlay(frame_bgr, session_result))
 
         return DebugOutputResult(
             output_dir=self.root,
@@ -93,7 +94,7 @@ def render_static_decision_overlay(decision: StaticFrameDecisionResult) -> np.nd
     for entity in decision.world_state.entities:
         cv2.circle(
             overlay,
-            (int(round(entity.x)), int(round(entity.y))),
+            (round(entity.x), round(entity.y)),
             5,
             _color_for_entity(entity.color),
             1,
@@ -102,7 +103,7 @@ def render_static_decision_overlay(decision: StaticFrameDecisionResult) -> np.nd
 
     selected = decision.selected_target
     if selected is not None:
-        target = (int(round(selected.x)), int(round(selected.y)))
+        target = (round(selected.x), round(selected.y))
         cv2.circle(overlay, target, 9, (0, 255, 255), 2, lineType=cv2.LINE_AA)
         cv2.putText(
             overlay,
@@ -115,11 +116,11 @@ def render_static_decision_overlay(decision: StaticFrameDecisionResult) -> np.nd
             cv2.LINE_AA,
         )
         if selected.secondary_x is not None and selected.secondary_y is not None:
-            secondary = (int(round(selected.secondary_x)), int(round(selected.secondary_y)))
+            secondary = (round(selected.secondary_x), round(selected.secondary_y))
             cv2.circle(overlay, secondary, 7, (255, 0, 255), 2, lineType=cv2.LINE_AA)
 
     if frog.next_position is not None:
-        next_pos = (int(round(frog.next_position.x)), int(round(frog.next_position.y)))
+        next_pos = (round(frog.next_position.x), round(frog.next_position.y))
         cv2.circle(overlay, next_pos, 6, (255, 255, 255), 1, lineType=cv2.LINE_AA)
 
     _draw_playable_cluster_aims(overlay, decision)
@@ -139,7 +140,7 @@ def _draw_playable_cluster_aims(
         for entity in cluster.entities:
             cv2.circle(
                 overlay,
-                (int(round(entity.x)), int(round(entity.y))),
+                (round(entity.x), round(entity.y)),
                 6,
                 base_color,
                 -1,
@@ -186,7 +187,7 @@ def render_static_session_overlay(
     if session_result.ui_result is not None:
         detection = session_result.ui_result.automation.detection_result
         if detection is not None:
-            target = (int(round(detection.target.x)), int(round(detection.target.y)))
+            target = (round(detection.target.x), round(detection.target.y))
             cv2.circle(overlay, target, 12, (0, 165, 255), 2, lineType=cv2.LINE_AA)
             cv2.putText(
                 overlay,
@@ -416,8 +417,8 @@ def _paste_decision_roi_overlay(
 ) -> None:
     roi_overlay = render_static_decision_overlay(decision)
     offset = decision.roi_result.offset
-    left = int(round(offset.x))
-    top = int(round(offset.y))
+    left = round(offset.x)
+    top = round(offset.y)
     height, width = roi_overlay.shape[:2]
     frame_height, frame_width = frame_overlay.shape[:2]
 
@@ -451,16 +452,16 @@ def _draw_command_targets(overlay: np.ndarray, command: Command) -> None:
 
 
 def _draw_crosshair(overlay: np.ndarray, point: Point, color: tuple[int, int, int]) -> None:
-    x = int(round(point.x))
-    y = int(round(point.y))
+    x = round(point.x)
+    y = round(point.y)
     cv2.circle(overlay, (x, y), 11, color, 2, lineType=cv2.LINE_AA)
     cv2.line(overlay, (x - 16, y), (x + 16, y), color, 1, lineType=cv2.LINE_AA)
     cv2.line(overlay, (x, y - 16), (x, y + 16), color, 1, lineType=cv2.LINE_AA)
 
 
 def _draw_x_marker(overlay: np.ndarray, point: Point, color: tuple[int, int, int]) -> None:
-    x = int(round(point.x))
-    y = int(round(point.y))
+    x = round(point.x)
+    y = round(point.y)
     radius = 6
     cv2.line(
         overlay,
@@ -478,13 +479,6 @@ def _draw_x_marker(overlay: np.ndarray, point: Point, color: tuple[int, int, int
         2,
         lineType=cv2.LINE_AA,
     )
-
-
-def _write_bgr_image(path: Path, image_bgr: np.ndarray) -> None:
-    ok, buffer = cv2.imencode(path.suffix, image_bgr)
-    if not ok:
-        raise ValueError(f"Could not encode debug image: {path}")
-    buffer.tofile(path)
 
 
 def _unique_overlay_path(root: Path, current_time: float, level_id: str | None) -> Path:

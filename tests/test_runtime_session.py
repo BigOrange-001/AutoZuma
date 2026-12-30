@@ -22,10 +22,8 @@ from autozuma.runtime.grade import (
     GradeCaptureState,
     GradeCaptureStatus,
 )
-from autozuma.runtime.menu import AdventureMenuFrameResult, AdventureMenuState
-from autozuma.runtime.ui import UiAutomationFrameResult, UiAutomationState
-from autozuma.runtime.ui import UiDetectionResult
 from autozuma.runtime.host import StaticHostFrameParams
+from autozuma.runtime.menu import AdventureMenuFrameResult, AdventureMenuState
 from autozuma.runtime.session import (
     StaticSessionParams,
     StaticSessionPhase,
@@ -34,6 +32,7 @@ from autozuma.runtime.session import (
     run_static_session_frame,
 )
 from autozuma.runtime.static_runtime import StaticRuntimeFrameParams, initial_static_runtime_state
+from autozuma.runtime.ui import UiAutomationFrameResult, UiAutomationState, UiDetectionResult
 
 
 def test_initial_static_session_state_starts_detecting():

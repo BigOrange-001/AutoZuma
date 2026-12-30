@@ -4,24 +4,26 @@ from __future__ import annotations
 
 import sys
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from functools import partial
+from time import perf_counter
 
 from autozuma.gui.controller import GuiRuntimeController, GuiRuntimeSettings
+from autozuma.gui.global_hotkeys import GuiGlobalHotkeyPoller, Win32GuiHotkeyReader
+from autozuma.gui.i18n import SUPPORTED_LANGUAGES, translate
 from autozuma.gui.schema import (
     GuiParameterDefinition,
     GuiParameterKind,
     GuiParameterMode,
     build_gui_parameter_schema,
 )
-from autozuma.gui.i18n import SUPPORTED_LANGUAGES, translate
 from autozuma.gui.settings import (
     GuiHotkeySettings,
     GuiSettings,
     load_gui_settings,
     save_gui_settings,
 )
-from autozuma.gui.global_hotkeys import GuiGlobalHotkeyPoller, Win32GuiHotkeyReader
 from autozuma.runtime.config import (
     DEFAULT_RUNTIME_VALUES,
     default_config_path,
@@ -51,7 +53,7 @@ class AutoZumaGuiWindow:
     """Create a compact tuning-first PySide window lazily."""
 
     def __new__(cls):
-        from PySide6.QtCore import QTimer, Qt
+        from PySide6.QtCore import Qt, QTimer
         from PySide6.QtGui import QFont, QImage, QKeySequence, QPixmap
         from PySide6.QtWidgets import (
             QCheckBox,
@@ -59,14 +61,14 @@ class AutoZumaGuiWindow:
             QDialog,
             QDialogButtonBox,
             QDoubleSpinBox,
+            QFileDialog,
             QFrame,
             QGridLayout,
             QHBoxLayout,
+            QKeySequenceEdit,
             QLabel,
-            QFileDialog,
             QMainWindow,
             QPushButton,
-            QKeySequenceEdit,
             QScrollArea,
             QSizePolicy,
             QSpinBox,
@@ -83,6 +85,10 @@ class AutoZumaGuiWindow:
                 self.setMinimumSize(980, 680)
                 self.setStyleSheet(_STYLE)
                 self.controller = GuiRuntimeController()
+                self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="AutoZuma")
+                self._pending = None
+                self._fps_start = perf_counter()
+                self._processed = 0
                 self.runtime_values = load_runtime_values()
                 self.gui_settings = load_gui_settings()
                 self.language = self.gui_settings.language
@@ -103,7 +109,8 @@ class AutoZumaGuiWindow:
                 self.log_label: QLabel | None = None
                 self.log_lines: list[str] = []
                 self.timer = QTimer(self)
-                self.timer.setInterval(100)
+                self.timer.setTimerType(Qt.TimerType.PreciseTimer)
+                self.timer.setInterval(round(1000 / self._settings().fps))
                 self.timer.timeout.connect(self._tick)
                 self.hotkey_timer = QTimer(self)
                 self.hotkey_timer.setInterval(50)
@@ -188,6 +195,8 @@ class AutoZumaGuiWindow:
 
             def _arm(self) -> None:
                 self.controller.arm()
+                self._processed = 0
+                self._fps_start = perf_counter()
                 self.timer.start()
                 self._set_status("state", "armed")
                 self._append_log("armed live loop")
@@ -201,6 +210,9 @@ class AutoZumaGuiWindow:
             def _safe(self) -> None:
                 self.timer.stop()
                 self.controller.safe()
+                if self._pending is not None:
+                    self._pending.cancel()
+                    self._pending = None
                 self._set_status("state", "safe")
                 self._append_log("safe")
 
@@ -212,7 +224,23 @@ class AutoZumaGuiWindow:
                 self._append_log("debug snapshots on" if enabled else "debug snapshots off")
 
             def _tick(self) -> None:
-                self._run_step()
+                # Never queue stale frames. All widgets stay on the Qt thread.
+                if self._pending is not None:
+                    if not self._pending.done():
+                        return
+                    try:
+                        self._display_step(self._pending.result())
+                    except Exception as exc:  # noqa: BLE001 - disarm on any worker failure.
+                        self._safe()
+                        self._append_log(f"error: {exc}")
+                        return
+                if self.controller.is_armed:
+                    self._pending = self.worker.submit(self.controller.step, self._settings())
+
+            def closeEvent(self, event) -> None:
+                self._safe()
+                self.worker.shutdown(wait=False, cancel_futures=True)
+                super().closeEvent(event)
 
             def _poll_global_hotkeys(self) -> None:
                 try:
@@ -230,18 +258,21 @@ class AutoZumaGuiWindow:
                 if events.safe:
                     self._safe()
 
-            def _run_step(self) -> None:
-                try:
-                    result = self.controller.step(self._settings())
-                except Exception as exc:  # noqa: BLE001 - GUI boundary reports runtime failures.
-                    self._append_log(f"error: {exc}")
-                    return
-
+            def _display_step(self, result) -> None:
+                now = perf_counter()
+                self._processed += 1
+                elapsed = now - self._fps_start
+                if elapsed >= 1:
+                    self._set_status("state", f"armed · {self._processed / elapsed:.1f} fps")
+                    self._fps_start = now
+                    self._processed = 0
                 self._set_status("level", result.level_id or "none")
                 self._set_status("command", result.command_type)
                 self._set_status("mode", result.mode or "detecting")
                 if result.preview_bgr is not None:
                     self._set_preview(result.preview_bgr)
+                if result.message == "frame" and result.command_type.lower() == "no_op":
+                    return
                 dispatch = (
                     f"mouse/{result.mouse_mode}"
                     if result.commands_enabled and result.command_type.lower() != "no_op"
@@ -369,8 +400,7 @@ class AutoZumaGuiWindow:
                     edit.keySequenceChanged.connect(_preview_shortcut)
 
                 buttons = QDialogButtonBox(
-                    QDialogButtonBox.StandardButton.Ok
-                    | QDialogButtonBox.StandardButton.Cancel
+                    QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
                 )
                 buttons.accepted.connect(dialog.accept)
                 buttons.rejected.connect(dialog.reject)
@@ -609,7 +639,7 @@ class AutoZumaGuiWindow:
                 spin = QSpinBox()
                 spin.setRange(int(parameter.minimum), int(parameter.maximum))
                 spin.setSingleStep(int(parameter.step))
-                spin.setValue(int(round(parameter.default)))
+                spin.setValue(round(parameter.default))
                 layout.addWidget(spin, 0, 1, 2, 1)
                 window.parameter_controls[parameter.key] = spin
             else:

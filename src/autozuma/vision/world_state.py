@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import numpy as np
 
-from autozuma.core.models import LevelRuntimeAssets, LauncherTemplateSet, WorldState
+from autozuma.core.models import LauncherTemplateSet, LevelRuntimeAssets, WorldState
 from autozuma.vision.clusters import build_topological_clusters
-from autozuma.vision.entities import detect_level_entities
+from autozuma.vision.entities import detect_level_entities, locate_level_entities
 from autozuma.vision.launcher_state import detect_launcher_state
 from autozuma.vision.roi import extract_game_roi
 
@@ -35,6 +35,8 @@ def detect_static_world_state_from_roi(
     launcher_templates: LauncherTemplateSet,
     p_start_exclude: float = 0.0,
     p_end_exclude: float = 0.0,
+    *,
+    tracking_only: bool = False,
 ) -> WorldState:
     """Detect the playable world state from an already aligned level ROI."""
     launcher = detect_launcher_state(
@@ -42,13 +44,19 @@ def detect_static_world_state_from_roi(
         frog_pivot=level.topology.frog_pivot,
         template_set=launcher_templates,
     )
-    entities = detect_level_entities(
+    locate = locate_level_entities if tracking_only else detect_level_entities
+    entities = locate(
         frame_roi_bgr=frame_roi_bgr,
         level=level,
         p_start_exclude=p_start_exclude,
         p_end_exclude=p_end_exclude,
     )
-    clusters = build_topological_clusters(entities)
+    tracks = level.geometry.tracks
+    clusters = (
+        build_topological_clusters(entities, tracks=tracks)
+        if tracks
+        else build_topological_clusters(entities)
+    )
 
     return WorldState(
         level_id=level.level_id,

@@ -270,7 +270,7 @@ def test_decide_static_frame_command_maps_double_shoot_targets_to_screen(monkeyp
     )
     monkeypatch.setattr(
         "autozuma.decision.static_frame.select_best_clear_target",
-        lambda world_state, candidates, frog_pivot, params: tuple(candidates)[0],
+        lambda world_state, candidates, frog_pivot, params: next(iter(candidates)),
     )
 
     command = decide_static_frame_command(
@@ -375,7 +375,6 @@ def test_decide_static_frame_command_passes_strategy_params(monkeypatch):
 
     def fake_select_best_clear_target(world_state, candidates, frog_pivot, params):
         calls["select"] = params
-        return None
 
     monkeypatch.setattr(
         "autozuma.decision.static_frame.score_basic_targets",

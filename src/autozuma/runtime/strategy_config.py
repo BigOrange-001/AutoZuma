@@ -40,6 +40,7 @@ def build_runtime_strategy_config(
     """Build concrete pure pipeline params from raw shared/INI-style values."""
     resolver = RuntimeParameterResolver(values)
     mode = mode_state.mode
+    speedrun = bool(resolver.get("SPEEDRUN", mode))
 
     m_gap = resolver.get("M_GAP", mode)
     fire_cooldown = resolver.get("FIRE_COOLDOWN", mode)
@@ -50,6 +51,9 @@ def build_runtime_strategy_config(
     coin_break_delay = resolver.get("COIN_BREAK_DELAY", mode)
 
     frame_decision = StaticFrameDecisionParams(
+        speedrun=speedrun,
+        endgame=mode_state.is_endgame_mode,
+        rescue=mode_state.is_rescue_mode,
         target_scoring=TargetScoringParams(
             combo_priority=resolver.ranked_priority("PRIO_COMBO", mode),
             rollback_elim_priority=resolver.ranked_priority("PRIO_ROLLBACK_ELIM", mode),
@@ -77,7 +81,9 @@ def build_runtime_strategy_config(
         ),
         stateful_decision=StatefulStaticFrameDecisionParams(
             frame_decision=frame_decision,
+            swap_cooldown=0.2 if speedrun else 0.5,
             outcome=CommandOutcomeParams(
+                bullet_speed=600.0 if speedrun else 800.0,
                 fire_cooldown=fire_cooldown,
                 soft_lock_ttl=soft_lock_ttl,
                 combo_hang_base=combo_hang_base,

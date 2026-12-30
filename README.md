@@ -1,13 +1,15 @@
 # AutoZuma Next
 
-AutoZuma Next is the clean refactor target for the validated AutoZuma 2.0 prototype.
+AutoZuma Next is a visual player for the 640×480 Windows version of Zuma Deluxe.
 
-The initial migration goal is behavior preservation:
+The default ACE strategy runs at a target of 30 frames per second. It estimates
+movement from consecutive frames, predicts the first collision on each aiming
+ray, and compares immediate clears with swaps, cascades, power-ups and coins.
+Switch off **ACE strategy** to use the earlier greedy scorer with the current
+vision pipeline. The original source snapshot is tagged
+[`archive-original-deea442`](https://github.com/BigOrange-001/AutoZuma/tree/archive-original-deea442).
 
-- Preserve validated visual recognition behavior.
-- Preserve level topology assets and their semantics.
-- Preserve the current greedy strategy as the baseline.
-- Replace prototype coupling with explicit data models, replay tests, and clear runtime boundaries.
+See [ACE runs and offline replay](docs/ace.md) for measurement commands and limitations.
 
 ## Initial Repository Layout
 
@@ -50,9 +52,10 @@ When the existing UI automation detects the green `OK` button on a completed-lev
 The parser anchors every STATS field to the detected OK-button position, so dragging
 the result panel does not change the field locations.
 
-Gameplay can still use virtual/background mouse input, but menu and result-dialog
-buttons use a focused physical click. This avoids the Zuma UI accepting the pressed
-animation while rejecting a synthetic button release.
+With virtual mouse enabled (the default), gameplay, menus and result dialogs use
+only the verified game window. The game must be windowed, unminimized and render
+its 640×480 client. Explicitly disabling virtual mouse selects the legacy physical
+input driver.
 
 Results are created lazily under `grade/`:
 

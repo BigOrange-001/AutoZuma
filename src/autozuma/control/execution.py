@@ -58,6 +58,8 @@ def build_command_execution_plan(command: Command, swap_delay_ms: int = 150) -> 
     match command.command_type:
         case CommandType.NO_OP:
             return ExecutionPlan(steps=())
+        case CommandType.SWAP:
+            return ExecutionPlan(steps=(ExecutionStep(ExecutionStepType.RIGHT_CLICK),))
         case CommandType.SHOOT:
             return ExecutionPlan(steps=(_left_click(command),))
         case CommandType.DOUBLE_SHOOT:

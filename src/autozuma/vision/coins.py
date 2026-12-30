@@ -53,9 +53,7 @@ class CoinLock:
 
 @dataclass(frozen=True)
 class CoinTrackerState:
-    tracks: MappingProxyType[int, CoinTrack] = field(
-        default_factory=lambda: MappingProxyType({})
-    )
+    tracks: MappingProxyType[int, CoinTrack] = field(default_factory=lambda: MappingProxyType({}))
     locks: tuple[CoinLock, ...] = ()
 
 
@@ -129,9 +127,8 @@ def update_coin_tracker_state(
         track = tracks[index]
         alive_time = current_time - track.first_seen
         point = _treasure_point_for_index(index, presence.point, treasure_points)
-        if (
-            params.min_active_lifetime < alive_time < params.max_active_lifetime
-            and not _is_locked(point, locks, params.lock_radius)
+        if params.min_active_lifetime < alive_time < params.max_active_lifetime and not _is_locked(
+            point, locks, params.lock_radius
         ):
             active_coins.append(point)
 
@@ -152,6 +149,8 @@ def update_active_coins_from_frame(
     current_time: float,
     detection_params: CoinDetectionParams = CoinDetectionParams(),
     tracking_params: CoinTrackingParams = CoinTrackingParams(),
+    *,
+    verify_gold_bgr: np.ndarray | None = None,
 ) -> CoinTrackerUpdate:
     """Detect coin presence from a frame pair, then update active coin state."""
     presences = detect_coin_presence(
@@ -160,12 +159,39 @@ def update_active_coins_from_frame(
         treasure_points=treasure_points,
         params=detection_params,
     )
+    if verify_gold_bgr is not None:
+        presences = tuple(
+            p
+            for p in presences
+            if _gold_foreground(
+                verify_gold_bgr, frame_gray, background_gray, p.point, detection_params
+            )
+        )
     return update_coin_tracker_state(
         state=state,
         presences=presences,
         treasure_points=treasure_points,
         current_time=current_time,
         params=tracking_params,
+    )
+
+
+def _gold_foreground(
+    frame: np.ndarray,
+    gray: np.ndarray,
+    background: np.ndarray,
+    point: Point,
+    params: CoinDetectionParams,
+) -> bool:
+    """Allow thin rotating coins, rejecting short score labels and flashes."""
+    x, y, r = int(point.x), int(point.y), params.roi_radius
+    roi = np.s_[max(0, y - r) : y + r, max(0, x - r) : x + r]
+    changed = cv2.absdiff(gray[roi], background[roi]) > params.diff_threshold
+    gold = cv2.inRange(cv2.cvtColor(frame[roi], cv2.COLOR_BGR2HSV), (8, 130, 150), (28, 255, 255))
+    visible = (gold > 0) & changed
+    return (
+        cv2.countNonZero(visible.view(np.uint8)) >= 28
+        and np.count_nonzero(visible.any(axis=1)) >= 10
     )
 
 
@@ -214,9 +240,6 @@ def _treasure_point_for_index(
 
 def _is_locked(point: Point, locks: tuple[CoinLock, ...], lock_radius: float) -> bool:
     for lock in locks:
-        if (
-            abs(point.x - lock.point.x) < lock_radius
-            and abs(point.y - lock.point.y) < lock_radius
-        ):
+        if abs(point.x - lock.point.x) < lock_radius and abs(point.y - lock.point.y) < lock_radius:
             return True
     return False

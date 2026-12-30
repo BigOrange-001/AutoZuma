@@ -16,7 +16,7 @@ def main() -> int:
     print(f"Levels: {len(report.level_refs)}")
 
     if report.issues:
-        print("")
+        print()
         print("Issues:")
         for issue in report.issues:
             print(_format_issue(issue))

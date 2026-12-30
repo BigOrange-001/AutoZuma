@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import Enum
 
 import numpy as np
@@ -30,7 +30,12 @@ from autozuma.runtime.grade import (
     capture_completed_level,
     capture_game_over,
 )
-from autozuma.runtime.host import StaticHostFrameParams, StaticHostFrameResult, run_static_host_frame
+from autozuma.runtime.host import (
+    StaticHostFrameParams,
+    StaticHostFrameResult,
+    run_static_host_frame,
+)
+from autozuma.runtime.hud import playfield_visible, read_level_label
 from autozuma.runtime.menu import (
     AdventureMenuFrameResult,
     AdventureMenuParams,
@@ -45,6 +50,7 @@ from autozuma.runtime.ui import (
     run_ui_automation_frame,
 )
 from autozuma.vision.level_recognition import STATIC_LEVEL_MATCH_THRESHOLD, detect_static_level
+from autozuma.vision.space_level import SPACE_LEVEL_ID, detect_space_level
 
 
 class StaticSessionPhase(Enum):
@@ -60,9 +66,12 @@ class StaticSessionState:
     level_id: str | None = None
     runtime_state: StaticRuntimeState | None = None
     last_map_detect_time: float = 0.0
-    ui_state: UiAutomationState = UiAutomationState()
-    grade_state: GradeCaptureState = GradeCaptureState()
-    menu_state: AdventureMenuState = AdventureMenuState()
+    ui_state: UiAutomationState = field(default_factory=UiAutomationState)
+    grade_state: GradeCaptureState = field(default_factory=GradeCaptureState)
+    menu_state: AdventureMenuState = field(default_factory=AdventureMenuState)
+    transition_until: float = 0.0
+    hud_grade: str | None = None
+    last_hud_sample: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -72,9 +81,9 @@ class StaticSessionParams:
     host: StaticHostFrameParams
     level_min_confidence: float = STATIC_LEVEL_MATCH_THRESHOLD
     map_redetect_interval: float = 4.0
-    ui: UiAutomationParams = UiAutomationParams()
-    grade: GradeCaptureParams = GradeCaptureParams()
-    menu: AdventureMenuParams = AdventureMenuParams()
+    ui: UiAutomationParams = field(default_factory=UiAutomationParams)
+    grade: GradeCaptureParams = field(default_factory=GradeCaptureParams)
+    menu: AdventureMenuParams = field(default_factory=AdventureMenuParams)
 
 
 @dataclass(frozen=True)
@@ -83,10 +92,10 @@ class StaticSessionUiResult:
 
     automation: UiAutomationFrameResult
     execution_plan: ExecutionPlan
-    grade_state: GradeCaptureState = GradeCaptureState()
+    grade_state: GradeCaptureState = field(default_factory=GradeCaptureState)
     grade_capture: GradeCaptureResult | None = None
     game_over_capture: GameOverCaptureResult | None = None
-    menu_state: AdventureMenuState = AdventureMenuState()
+    menu_state: AdventureMenuState = field(default_factory=AdventureMenuState)
     menu: AdventureMenuFrameResult | None = None
 
 
@@ -117,14 +126,26 @@ def run_static_session_frame(
     driver: ExecutionDriver,
 ) -> StaticSessionFrameResult:
     """Run one already-captured frame through static-level session orchestration."""
-    ui_result = _run_ui_frame(
-        frame_bgr=frame_bgr,
-        registry=registry,
-        state=state,
-        current_time=current_time,
-        params=params,
-        driver=driver,
-    )
+    speedrun = bool(params.host.runtime.raw_values.get("speedrun"))
+    if speedrun and current_time < state.transition_until:
+        return StaticSessionFrameResult(state=state)
+    in_play = speedrun and playfield_visible(frame_bgr)
+    if in_play:
+        # Avoid a full-frame template search or OCR on gameplay frames.
+        ui_result = StaticSessionUiResult(
+            automation=UiAutomationFrameResult(state=UiAutomationState()),
+            execution_plan=ExecutionPlan(steps=()),
+            menu_state=state.menu_state,
+        )
+    else:
+        ui_result = _run_ui_frame(
+            frame_bgr=frame_bgr,
+            registry=registry,
+            state=state,
+            current_time=current_time,
+            params=params,
+            driver=driver,
+        )
     if ui_result.automation.should_skip_gameplay:
         next_state = replace(
             state,
@@ -133,10 +154,21 @@ def run_static_session_frame(
             menu_state=ui_result.menu_state,
         )
         if ui_result.automation.reset_session:
+            # After OK the outgoing board stays visible during the camera move.
+            # Reacquire at the entrance, before the new frog can load its first ball.
+            done = ui_result.grade_capture
+            hold = 0.0
+            if (
+                speedrun
+                and done
+                and done.status in {GradeCaptureStatus.RECORDED, GradeCaptureStatus.DUPLICATE}
+            ):
+                hold = current_time + 2.8
             next_state = StaticSessionState(
                 ui_state=ui_result.automation.state,
                 grade_state=ui_result.grade_state,
                 menu_state=ui_result.menu_state,
+                transition_until=hold,
             )
         return StaticSessionFrameResult(
             state=next_state,
@@ -149,6 +181,11 @@ def run_static_session_frame(
         grade_state=ui_result.grade_state,
         menu_state=ui_result.menu_state,
     )
+    if speedrun and not in_play:
+        return StaticSessionFrameResult(
+            state=replace(state, phase=StaticSessionPhase.DETECTING, runtime_state=None),
+            ui_result=ui_result,
+        )
     if state.phase is StaticSessionPhase.DETECTING:
         result = _detect_initial_level(
             frame_bgr=frame_bgr,
@@ -178,6 +215,12 @@ def run_static_session_frame(
             ui_result=ui_result,
         )
 
+    if in_play and current_time - active_state.last_hud_sample >= 0.40:
+        active_state = replace(
+            active_state,
+            hud_grade=read_level_label(frame_bgr) or active_state.hud_grade,
+            last_hud_sample=current_time,
+        )
     host_result = run_static_host_frame(
         frame_bgr=frame_bgr,
         level=registry.levels[active_state.level_id],
@@ -187,6 +230,11 @@ def run_static_session_frame(
         params=params.host,
         driver=driver,
     )
+    if speedrun and host_result.runtime.decision.decision.roi_result.confidence < 0.22:
+        return StaticSessionFrameResult(
+            state=replace(active_state, phase=StaticSessionPhase.DETECTING, runtime_state=None),
+            ui_result=ui_result,
+        )
     return StaticSessionFrameResult(
         state=replace(active_state, runtime_state=host_result.state),
         detection_result=detection_result,
@@ -212,14 +260,12 @@ def _run_ui_frame(
         current_time=current_time,
         params=params.ui,
     )
-    automation, grade_state, grade_capture, game_over_capture = (
-        _capture_outcome_before_click(
-            frame_bgr=frame_bgr,
-            state=state,
-            current_time=current_time,
-            params=params,
-            automation=automation,
-        )
+    automation, grade_state, grade_capture, game_over_capture = _capture_outcome_before_click(
+        frame_bgr=frame_bgr,
+        state=state,
+        current_time=current_time,
+        params=params,
+        automation=automation,
     )
     menu_result = None
     menu_state = state.menu_state
@@ -271,6 +317,14 @@ def _capture_outcome_before_click(
     detection = automation.detection_result
     if detection is None or detection.template_id != "ok":
         return automation, state.grade_state, None, None
+    if (
+        params.host.runtime.raw_values.get("speedrun")
+        and frame_bgr.shape[:2] == (480, 640)
+        and detection.target.x > 522
+        and detection.target.y > 420
+    ):
+        # Tutorial prompt. Neither results panel can fit right of this button.
+        return automation, GradeCaptureState(), None, None
 
     grade_capture = capture_completed_level(
         frame_bgr=frame_bgr,
@@ -280,6 +334,7 @@ def _capture_outcome_before_click(
         current_time=current_time,
         params=params.grade,
         recorded_fingerprint=state.grade_state.recorded_fingerprint,
+        hud_grade=state.hud_grade,
     )
     game_over_capture = None
     capture: GradeCaptureResult | GameOverCaptureResult = grade_capture
@@ -400,7 +455,13 @@ def _maybe_redetect_level(
         registry,
         min_confidence=params.level_min_confidence,
     )
+    if detection_result is None and state.level_id == SPACE_LEVEL_ID and state.hud_grade == "13-1":
+        space = detect_space_level(frame_bgr, verified_final=True)
+        if space is not None and space.confidence >= params.level_min_confidence:
+            detection_result = space
     refreshed_state = replace(state, last_map_detect_time=current_time)
+    if detection_result is None and params.host.runtime.raw_values.get("speedrun"):
+        return replace(refreshed_state, level_id=None, runtime_state=None), None, False
     if detection_result is None or detection_result.level_id == state.level_id:
         return refreshed_state, detection_result, False
 

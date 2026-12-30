@@ -1,4 +1,5 @@
 import math
+from itertools import pairwise
 
 from autozuma.assets.loader import load_all_topologies
 from autozuma.assets.paths import default_asset_paths
@@ -43,7 +44,7 @@ def test_cumulative_distances_are_monotonic():
             distances = track.cumulative_distances
             assert distances[0] == 0.0
             assert distances[-1] > 0.0
-            assert all(current >= previous for previous, current in zip(distances, distances[1:]))
+            assert all(current >= previous for previous, current in pairwise(distances))
 
 
 def test_dense_track_endpoints_match_control_endpoints():

@@ -144,7 +144,7 @@ def _coin_aim_points(
     perpendicular_x = -dy / distance
     perpendicular_y = dx / distance
     offsets: list[float] = [0.0]
-    whole_pixels = int(math.floor(half_width))
+    whole_pixels = math.floor(half_width)
     for offset in range(1, whole_pixels + 1):
         offsets.extend((float(offset), float(-offset)))
     if half_width > whole_pixels:

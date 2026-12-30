@@ -4,8 +4,8 @@ import numpy as np
 
 from autozuma.core.models import Point
 from autozuma.runtime.grade import (
-    FileGradeArchive,
     FileGameOverArchive,
+    FileGradeArchive,
     GameOverStats,
     GradeCaptureParams,
     GradeCaptureStatus,
