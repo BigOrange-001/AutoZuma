@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 from autozuma.control.hotkeys import (
@@ -59,7 +59,7 @@ class LiveLoopParams:
     """Parameters for the long-running static live loop."""
 
     live: LiveStaticSessionParams
-    target_fps: float = 10.0
+    target_fps: float = 30.0
     idle_sleep_seconds: float = 0.001
     debug_output: DebugOutputSink | None = None
 
@@ -69,7 +69,7 @@ class LiveLoopState:
     """Mutable-at-the-edge state threaded through the live loop."""
 
     session: StaticSessionState
-    hotkeys: HotkeyControlState = HotkeyControlState()
+    hotkeys: HotkeyControlState = field(default_factory=HotkeyControlState)
 
 
 @dataclass(frozen=True)

@@ -19,7 +19,8 @@ import numpy as np
 
 from autozuma.core.models import Point
 from autozuma.project_paths import project_path
-
+from autozuma.runtime.hud import read_level_label
+from autozuma.vision.image_io import write_bgr_image
 
 CSV_FIELDS = (
     "points",
@@ -289,7 +290,7 @@ class FileGradeArchive:
             current_time=current_time,
         )
         screenshot_path.parent.mkdir(parents=True, exist_ok=True)
-        _write_bgr_image(screenshot_path, frame_bgr)
+        write_bgr_image(screenshot_path, frame_bgr)
         _append_csv_row(csv_path, row)
         _remember_row(csv_path, row, current_time)
         return GradeArchiveResult(
@@ -310,7 +311,7 @@ class FileGradeArchive:
         timestamp = datetime.fromtimestamp(current_time).strftime("%Y%m%d_%H%M%S")
         milliseconds = int((current_time % 1.0) * 1000)
         image_path = _unique_path(failure_root / f"{timestamp}_{milliseconds:03d}.png")
-        _write_bgr_image(image_path, frame_bgr)
+        write_bgr_image(image_path, frame_bgr)
         error_path = image_path.with_suffix(".txt")
         error_path.write_text(error, encoding="utf-8")
         return image_path
@@ -355,7 +356,7 @@ class FileGameOverArchive:
             current_time=current_time,
         )
         screenshot_path.parent.mkdir(parents=True, exist_ok=True)
-        _write_bgr_image(screenshot_path, frame_bgr)
+        write_bgr_image(screenshot_path, frame_bgr)
         _append_csv_row(
             csv_path,
             row,
@@ -371,7 +372,7 @@ class FileGameOverArchive:
 
 _RELATIVE_FIELD_ROIS: dict[str, tuple[int, int, int, int]] = {
     "stats_title": (-80, 40, -245, -205),
-    "points": (-70, -5, -194, -176),
+    "points": (-70, 14, -194, -176),
     "combos": (-70, -25, -175, -157),
     "coins": (-70, -25, -156, -138),
     "gaps": (-70, -25, -137, -119),
@@ -408,6 +409,7 @@ def capture_completed_level(
     params: GradeCaptureParams,
     recorded_fingerprint: str | None = None,
     ocr_reader: StatsOcrReader | None = None,
+    hud_grade: str | None = None,
 ) -> GradeCaptureResult:
     """Recognize and archive a draggable STATS panel anchored by its OK button."""
     if not params.enabled:
@@ -439,6 +441,7 @@ def capture_completed_level(
             frame_bgr=frame_bgr,
             ok_target=ok_target,
             ocr_reader=reader,
+            hud_grade=hud_grade,
         )
         archive = FileGradeArchive(
             root=params.root,
@@ -543,6 +546,7 @@ def recognize_grade_stats(
     frame_bgr: np.ndarray,
     ok_target: Point,
     ocr_reader: StatsOcrReader | None = None,
+    hud_grade: str | None = None,
 ) -> GradeStats:
     """Read all validated values from a draggable STATS panel."""
     reader = ocr_reader or default_ocr_reader()
@@ -555,8 +559,13 @@ def recognize_grade_stats(
             field_name=field_name,
         )
 
-    level_reading = reader.recognize(_level_crop(frame_bgr), field_name="grade")
-    grade = _parse_grade(level_reading.text)
+    native = read_level_label(frame_bgr) or hud_grade
+    if native and is_valid_grade(native):
+        level_reading = OcrReading(native, 1.0)
+        grade = native
+    else:
+        level_reading = reader.recognize(_level_crop(frame_bgr), field_name="grade")
+        grade = _parse_grade(level_reading.text)
     if not is_valid_grade(grade):
         raise GradeRecognitionError(
             f"recognized grade {grade!r} is outside the configured campaign layout"
@@ -624,10 +633,7 @@ def recognize_game_over_stats(
         )
 
     required_names = ("combos", "coins", "gaps", "max_chain", "max_combo")
-    values = {
-        name: _parse_non_negative_int(readings[name].text, name)
-        for name in required_names
-    }
+    values = {name: _parse_non_negative_int(readings[name].text, name) for name in required_names}
     confidences = [level_reading.confidence, score_reading.confidence]
     confidences.extend(readings[name].confidence for name in required_names)
     confidences.append(readings["total_time"].confidence)
@@ -678,10 +684,10 @@ def _relative_crop(
     roi: tuple[int, int, int, int],
 ) -> np.ndarray:
     x1_offset, x2_offset, y1_offset, y2_offset = roi
-    x1 = int(round(anchor.x)) + x1_offset
-    x2 = int(round(anchor.x)) + x2_offset
-    y1 = int(round(anchor.y)) + y1_offset
-    y2 = int(round(anchor.y)) + y2_offset
+    x1 = round(anchor.x) + x1_offset
+    x2 = round(anchor.x) + x2_offset
+    y1 = round(anchor.y) + y1_offset
+    y2 = round(anchor.y) + y2_offset
     height, width = frame_bgr.shape[:2]
     if x1 < 0 or y1 < 0 or x2 > width or y2 > height or x1 >= x2 or y1 >= y2:
         raise GradeRecognitionError(
@@ -726,9 +732,7 @@ def _parse_grade(text: str) -> str:
     compact = re.sub(r"\s+", "", text.upper())
     compact = compact.replace("—", "-").replace("–", "-").replace("_", "-")
     compact = re.sub(r"^[I1L]V[I1L]", "", compact)
-    normalized = compact.translate(
-        str.maketrans({"I": "1", "L": "1", "H": "1", "O": "0"})
-    )
+    normalized = compact.translate(str.maketrans({"I": "1", "L": "1", "H": "1", "O": "0"}))
     match = re.search(r"(\d{1,2})-(\d{1,2})$", normalized)
     if match is None:
         raise GradeRecognitionError(f"could not parse grade from OCR text {text!r}")
@@ -738,9 +742,7 @@ def _parse_grade(text: str) -> str:
 def _parse_non_negative_int(text: str, field_name: str) -> int:
     stripped = text.strip()
     translated = stripped.translate(
-        str.maketrans(
-            {"O": "0", "o": "0", "I": "1", "i": "1", "l": "1", "S": "5"}
-        )
+        str.maketrans({"O": "0", "o": "0", "I": "1", "i": "1", "l": "1", "S": "5"})
     )
     digits = re.findall(r"\d+", translated)
     if digits:
@@ -812,10 +814,9 @@ def _recent_duplicate(
     remembered = _RECENT_ROWS.get(csv_path.resolve())
     if remembered is not None:
         recorded_at, recorded_row = remembered
-        return (
-            abs(current_time - recorded_at) <= max(0.0, window_seconds)
-            and recorded_row == _normalized_csv_row(row)
-        )
+        return abs(current_time - recorded_at) <= max(
+            0.0, window_seconds
+        ) and recorded_row == _normalized_csv_row(row)
     if not csv_path.exists() or csv_path.stat().st_size == 0:
         return False
     if abs(current_time - csv_path.stat().st_mtime) > max(0.0, window_seconds):
@@ -854,8 +855,7 @@ def _migrate_csv_schema(path: Path, fieldnames: tuple[str, ...]) -> None:
         return
 
     migrated_rows = [
-        {field_name: row.get(field_name, "") for field_name in fieldnames}
-        for row in rows
+        {field_name: row.get(field_name, "") for field_name in fieldnames} for row in rows
     ]
     temporary_path = _unique_path(path.with_suffix(f"{path.suffix}.tmp"))
     try:
@@ -902,10 +902,3 @@ def _unique_path(path: Path) -> Path:
         candidate = path.with_name(f"{path.stem}_{suffix:02d}{path.suffix}")
         suffix += 1
     return candidate
-
-
-def _write_bgr_image(path: Path, image_bgr: np.ndarray) -> None:
-    ok, buffer = cv2.imencode(path.suffix, image_bgr)
-    if not ok:
-        raise ValueError(f"could not encode grade screenshot: {path}")
-    buffer.tofile(path)

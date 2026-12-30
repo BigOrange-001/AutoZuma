@@ -213,17 +213,14 @@ def _can_block_target(
     if distance_to_target < ball_radius * 1.5:
         return False
 
-    if _is_local_target_neighbor(
+    return not _is_local_target_neighbor(
         entity=entity,
         target_track_id=target_track_id,
         target_visibility_region=target_visibility_region,
         target_track_idx=target_track_idx,
         cluster_start_idx=cluster_start_idx,
         cluster_end_idx=cluster_end_idx,
-    ):
-        return False
-
-    return True
+    )
 
 
 def _is_local_target_neighbor(

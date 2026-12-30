@@ -19,6 +19,7 @@ class ClusterLock:
     start_idx: int
     end_idx: int
     expires_at: float
+    color: str | None = None
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,7 @@ def add_cluster_lock(
     end_idx: int,
     current_time: float,
     duration: float,
+    color: str | None = None,
 ) -> ActionTrackerState:
     """Return state with an added temporary cluster-index lock."""
     state = prune_action_tracker_state(state, current_time)
@@ -71,6 +73,7 @@ def add_cluster_lock(
                 start_idx=start_idx,
                 end_idx=end_idx,
                 expires_at=current_time + duration,
+                color=color,
             ),
         ),
         virtual_balls=state.virtual_balls,
@@ -169,10 +172,13 @@ def is_cluster_locked(
     track_idx: int,
     current_time: float,
     padding: int = 5,
+    color: str | None = None,
 ) -> bool:
     """Return whether a track index falls inside an active cluster lock."""
     for lock in state.cluster_locks:
         if lock.expires_at <= current_time:
+            continue
+        if color is not None and lock.color is not None and color != lock.color:
             continue
         if (
             lock.track_id == track_id
@@ -191,8 +197,6 @@ def prune_action_tracker_state(
         deadzones=tuple(
             deadzone for deadzone in state.deadzones if deadzone.expires_at > current_time
         ),
-        cluster_locks=tuple(
-            lock for lock in state.cluster_locks if lock.expires_at > current_time
-        ),
+        cluster_locks=tuple(lock for lock in state.cluster_locks if lock.expires_at > current_time),
         virtual_balls=active_virtual_balls(state, current_time),
     )

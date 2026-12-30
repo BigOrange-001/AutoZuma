@@ -229,6 +229,20 @@ MODE_SCOPED_PARAMETERS: tuple[_BaseParameter, ...] = (
 
 GENERAL_PARAMETERS: tuple[GuiParameterDefinition, ...] = (
     GuiParameterDefinition(
+        key="speedrun",
+        label="ACE strategy",
+        label_zh="ACE 速通策略",
+        section="Control",
+        mode=GuiParameterMode.GENERAL,
+        kind=GuiParameterKind.TOGGLE,
+        default=1.0,
+        minimum=0.0,
+        maximum=1.0,
+        step=1.0,
+        description="Score playable shots by urgency, progress and clearing speed.",
+        description_zh="按危险程度、进度条和清场速度选择可命中的目标。",
+    ),
+    GuiParameterDefinition(
         key="virtual_mouse",
         label="Virtual mouse",
         label_zh="后台虚拟鼠标",
@@ -239,13 +253,8 @@ GENERAL_PARAMETERS: tuple[GuiParameterDefinition, ...] = (
         minimum=0.0,
         maximum=1.0,
         step=1.0,
-        description=(
-            "Use virtual/background clicks for gameplay. Menus and result buttons "
-            "always use reliable foreground clicks."
-        ),
-        description_zh=(
-            "启用后游戏射击使用后台虚拟点击；菜单和结算按钮始终使用可靠的前台点击。"
-        ),
+        description="Use window messages for shots and menu actions without moving the cursor.",
+        description_zh="射击和菜单均只向游戏窗口发消息，不移动鼠标。关闭会使用实体鼠标。",
     ),
     GuiParameterDefinition(
         key="detailed_analysis",

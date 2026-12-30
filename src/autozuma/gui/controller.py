@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from threading import Event
 from time import time
 
 import numpy as np
@@ -22,9 +23,11 @@ from autozuma.runtime.live import (
     build_live_static_session_context,
     run_live_static_session_frame,
 )
+from autozuma.runtime.loop import LiveLoopState, initial_live_loop_state
+from autozuma.runtime.menu import AdventureMenuParams
 from autozuma.runtime.session import StaticSessionParams
 from autozuma.runtime.static_runtime import StaticRuntimeFrameParams
-from autozuma.runtime.loop import LiveLoopState, initial_live_loop_state
+from autozuma.runtime.ui import UiAutomationParams
 
 DEBUG_SNAPSHOT_INTERVAL_SECONDS = 10.0
 
@@ -35,7 +38,7 @@ class GuiRuntimeSettings:
 
     raw_values: Mapping[str, float]
     window_title: str = "zuma deluxe"
-    fps: float = 10.0
+    fps: float = 30.0
     map_redetect_interval: float = 4.0
     level_min_confidence: float = 0.25
     debug_dir: Path = field(default_factory=lambda: project_path("debug"))
@@ -75,14 +78,20 @@ class GuiRuntimeController:
         self.is_armed = False
         self.debug_snapshots_enabled = False
         self._last_debug_snapshot_time = 0.0
+        self._next_preview_time = 0.0
+        self._cancelled = Event()
 
     def arm(self) -> None:
         """Arm frame processing and reset session detection state."""
+        self._cancelled.set()
+        self._cancelled = Event()
         self.is_armed = True
+        self._next_preview_time = 0.0
         self.state = replace(initial_live_loop_state(), hotkeys=self.state.hotkeys)
 
     def safe(self) -> None:
         """Stop GUI-triggered frame processing."""
+        self._cancelled.set()
         self.is_armed = False
 
     def toggle_debug_snapshots(self) -> bool:
@@ -97,6 +106,7 @@ class GuiRuntimeController:
         settings: GuiRuntimeSettings,
     ) -> GuiRuntimeStep:
         """Run one live frame when armed."""
+        cancelled = self._cancelled
         if not self.is_armed:
             return GuiRuntimeStep(
                 state=self.state,
@@ -108,6 +118,8 @@ class GuiRuntimeController:
 
         if self._context is None:
             self._context = self._context_factory()
+        if cancelled.is_set():
+            raise InterruptedError("Previous session stopped")
 
         current_time = self._clock()
         should_save_debug = (
@@ -115,16 +127,23 @@ class GuiRuntimeController:
             and current_time - self._last_debug_snapshot_time >= DEBUG_SNAPSHOT_INTERVAL_SECONDS
         )
         preview_sink = _GuiPreviewSink(
-            file_sink=FileDebugOutputSink(settings.debug_dir) if should_save_debug else None
+            file_sink=FileDebugOutputSink(settings.debug_dir) if should_save_debug else None,
+            render=current_time >= self._next_preview_time,
         )
         commands_enabled = self.is_armed
         result = self._frame_runner(
             context=self._context,
             state=self.state.session,
             current_time=current_time,
-            params=_live_params(settings, execute_commands=commands_enabled),
+            params=replace(
+                _live_params(settings, execute_commands=commands_enabled), cancelled=cancelled
+            ),
             debug_output=preview_sink,
         )
+        if cancelled.is_set():
+            raise InterruptedError("Previous session stopped")
+        if preview_sink.preview_bgr is not None:
+            self._next_preview_time = current_time + 0.09
         if preview_sink.debug_output_result is not None:
             self._last_debug_snapshot_time = current_time
         self.state = LiveLoopState(session=result.state, hotkeys=self.state.hotkeys)
@@ -138,7 +157,9 @@ class GuiRuntimeController:
                 debug_saved=preview_sink.debug_output_result is not None,
             ),
             commands_enabled=commands_enabled,
-            mouse_mode="virtual" if bool(settings.raw_values.get("virtual_mouse", 0.0)) else "physical",
+            mouse_mode="virtual"
+            if bool(settings.raw_values.get("virtual_mouse", 1.0))
+            else "physical",
             mode=_mode_from_result(result),
             preview_bgr=preview_sink.preview_bgr,
             debug_snapshots_enabled=self.debug_snapshots_enabled,
@@ -159,9 +180,12 @@ def _live_params(
             ),
             level_min_confidence=settings.level_min_confidence,
             map_redetect_interval=settings.map_redetect_interval,
+            ui=UiAutomationParams(poll_interval=0.2, click_burst_count=1),
+            menu=AdventureMenuParams(from_title=True),
         ),
         window_title=settings.window_title,
-        use_virtual_mouse=bool(settings.raw_values.get("virtual_mouse", 0.0)),
+        use_virtual_mouse=bool(settings.raw_values.get("virtual_mouse", 1.0)),
+        window_only=bool(settings.raw_values.get("virtual_mouse", 1.0)),
     )
 
 
@@ -209,18 +233,18 @@ def _result_message(result: object, *, debug_saved: bool) -> str:
             f"score={getattr(stats, 'total_score', 'unknown')}"
         )
     if game_over_status == "retryable_failure":
-        return (
-            f"game over OCR retry: "
-            f"{getattr(game_over_capture, 'error', 'unknown error')}"
-        )
+        return f"game over OCR retry: {getattr(game_over_capture, 'error', 'unknown error')}"
     if getattr(menu_result, "detected", False):
         return "adventure menu: doorway click"
     return "frame+debug" if debug_saved else "frame"
 
 
 class _GuiPreviewSink:
-    def __init__(self, file_sink: FileDebugOutputSink | None = None) -> None:
+    def __init__(
+        self, file_sink: FileDebugOutputSink | None = None, *, render: bool = True
+    ) -> None:
         self._file_sink = file_sink
+        self._render = render
         self.preview_bgr: np.ndarray | None = None
         self.debug_output_result: DebugOutputResult | None = None
 
@@ -231,7 +255,8 @@ class _GuiPreviewSink:
         session_result: object,
         current_time: float,
     ) -> DebugOutputResult | None:
-        self.preview_bgr = render_static_session_overlay(frame_bgr, session_result)
+        if self._render:
+            self.preview_bgr = render_static_session_overlay(frame_bgr, session_result)
         if self._file_sink is None:
             return None
         self.debug_output_result = self._file_sink.write(

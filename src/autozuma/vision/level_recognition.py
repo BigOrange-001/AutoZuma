@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import cv2
 import numpy as np
 
 from autozuma.core.models import AssetRegistry, LevelDetectionResult, Point
-from autozuma.vision.image_io import to_gray
+from autozuma.vision.image_io import match_background, native_background_confidence, to_gray
 from autozuma.vision.space_level import SPACE_LEVEL_ID, detect_space_level
 
 STATIC_LEVEL_MATCH_THRESHOLD = 0.25
@@ -33,8 +32,8 @@ def detect_static_level(
         if not _can_match(gray_frame, level.background.gray):
             continue
 
-        match = cv2.matchTemplate(gray_frame, level.background.gray, cv2.TM_CCOEFF_NORMED)
-        _, max_value, _, max_location = cv2.minMaxLoc(match)
+        max_value, max_location = match_background(gray_frame, level.background.gray)
+        max_value = native_background_confidence(frame_bgr, level.background.bgr, max_value)
         if best_result is None or max_value > best_result.confidence:
             best_result = LevelDetectionResult(
                 level_id=level_id,

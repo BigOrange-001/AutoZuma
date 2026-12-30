@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import cv2
 import numpy as np
 
 from autozuma.core.models import GameRoiResult, LevelRuntimeAssets, Point, RoiExtractionError
-from autozuma.vision.image_io import to_gray
+from autozuma.vision.image_io import match_background, native_background_confidence, to_gray
 from autozuma.vision.space_level import SPACE_FRAME_HEIGHT, SPACE_FRAME_WIDTH, SPACE_LEVEL_ID
 
 
@@ -36,8 +35,8 @@ def extract_game_roi(frame_bgr: np.ndarray, level: LevelRuntimeAssets) -> GameRo
             f"({frame_width}x{frame_height} < {background_width}x{background_height})."
         )
 
-    match = cv2.matchTemplate(to_gray(frame_bgr), background.gray, cv2.TM_CCOEFF_NORMED)
-    _, max_value, _, max_location = cv2.minMaxLoc(match)
+    max_value, max_location = match_background(to_gray(frame_bgr), background.gray)
+    max_value = native_background_confidence(frame_bgr, background.bgr, max_value)
     left, top = max_location
     roi = frame_bgr[top : top + background_height, left : left + background_width].copy()
 

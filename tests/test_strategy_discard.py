@@ -213,7 +213,10 @@ def _cluster(color: str, size: int, start_idx: int) -> Cluster:
     )
 
 
-def _level(frog_pivot: Point = Point(x=0, y=0)) -> LevelRuntimeAssets:
+_ORIGIN = Point(x=0, y=0)
+
+
+def _level(frog_pivot: Point = _ORIGIN) -> LevelRuntimeAssets:
     track = TrackGeometry(
         track_id=0,
         points=tuple(Point(x=float(idx), y=50.0) for idx in range(101)),

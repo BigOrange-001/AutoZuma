@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import Counter
+from functools import lru_cache
 
 import cv2
 import numpy as np
@@ -24,16 +24,22 @@ COLOR_PROFILES_BGR: dict[str, tuple[tuple[int, int, int], ...]] = {
     "white": (_hex_to_bgr("#cec0ad"),),
 }
 
-TARGET_COLORS_BGR: list[tuple[int, int, int]] = []
-TARGET_LABELS: list[str] = []
-for label, colors in COLOR_PROFILES_BGR.items():
-    for color in colors:
-        TARGET_COLORS_BGR.append(color)
-        TARGET_LABELS.append(label)
+_LABELS = (UNKNOWN_COLOR, "red", "yellow", "green", "blue", "purple", "white")
+_WHITE = _LABELS.index("white")
+# The bright and shaded portions of a marble share a hue even when their
+# saturations differ greatly. Hue wraps at 180 in OpenCV.
+_HUE_LABEL = np.zeros(180, dtype=np.uint8)
+_HUE_LABEL[168:] = _HUE_LABEL[:11] = 1
+_HUE_LABEL[15:39] = 2
+_HUE_LABEL[42:83] = 3
+_HUE_LABEL[87:134] = 4
+_HUE_LABEL[136:166] = 5
 
-TARGET_HSV = cv2.cvtColor(np.array([TARGET_COLORS_BGR], dtype=np.uint8), cv2.COLOR_BGR2HSV)[
-    0
-].astype(np.float32)
+
+@lru_cache(maxsize=8)
+def _circle_mask(radius: int) -> np.ndarray:
+    y, x = np.ogrid[-radius : radius + 1, -radius : radius + 1]
+    return x * x + y * y <= radius * radius
 
 
 def classify_entity_color(
@@ -45,11 +51,12 @@ def classify_entity_color(
     min_value: float = 0.0,
     min_valid_fraction: float = 0.0,
     min_dominant_fraction: float = 0.0,
+    reject_score_text: bool = False,
 ) -> str:
     """Classify the dominant Zuma ball color around a circular sample region.
 
-    Optional vote thresholds let small, visually exposed launcher samples reject
-    background/template contamination without changing track-ball recognition.
+    Count votes by hue with a separate brightness gate for low-saturation
+    white marbles. A dark patch or an empty frog socket cannot vote white.
     """
     if not 0.0 <= min_value <= 255.0:
         raise ValueError("min_value must be between 0 and 255")
@@ -58,35 +65,77 @@ def classify_entity_color(
     if not 0.0 <= min_dominant_fraction <= 1.0:
         raise ValueError("min_dominant_fraction must be between 0 and 1")
     height, width = frame_bgr.shape[:2]
-    y1 = max(0, int(cy) - radius)
-    y2 = min(height, int(cy) + radius)
-    x1 = max(0, int(cx) - radius)
-    x2 = min(width, int(cx) + radius)
-    roi = frame_bgr[y1:y2, x1:x2]
-    if roi.size == 0:
+    x, y = int(cx), int(cy)
+    if radius <= 0 or not (0 <= x < width and 0 <= y < height):
         return UNKNOWN_COLOR
+    left, top = x - radius, y - radius
+    x1, y1 = max(0, left), max(0, top)
+    x2, y2 = min(width, x + radius + 1), min(height, y + radius + 1)
+    mask = _circle_mask(radius)[y1 - top : y2 - top, x1 - left : x2 - left]
+    labels = _pixel_labels(frame_bgr[y1:y2, x1:x2], min_value)
+    labels[~mask] = 0
+    counts = np.bincount(labels.ravel(), minlength=len(_LABELS))
+    counts[0] = 0
+    valid = int(counts.sum())
+    area = np.count_nonzero(mask)
+    if valid < 5 or valid < min_valid_fraction * area:
+        return UNKNOWN_COLOR
+    winner = int(counts.argmax())
+    if counts[winner] < min_dominant_fraction * valid:
+        return UNKNOWN_COLOR
+    # Floating +50/+100 labels follow the track. Their thin yellow strokes
+    # can win the hue vote, but cover much less of the disk than a marble.
+    if reject_score_text and _LABELS[winner] == "yellow" and counts[winner] < 0.45 * area:
+        return UNKNOWN_COLOR
+    return _LABELS[winner]
 
-    y_grid, x_grid = np.ogrid[: y2 - y1, : x2 - x1]
-    mask = (x_grid - (cx - x1)) ** 2 + (y_grid - (cy - y1)) ** 2 <= radius**2
-    pixels = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)[mask].astype(np.float32)
-    if pixels.size == 0:
-        return UNKNOWN_COLOR
 
-    diff_h = np.abs(pixels[:, np.newaxis, 0] - TARGET_HSV[np.newaxis, :, 0])
-    diff_h = np.minimum(diff_h, 180.0 - diff_h)
-    diff_s = pixels[:, np.newaxis, 1] - TARGET_HSV[np.newaxis, :, 1]
-    diff_v = pixels[:, np.newaxis, 2] - TARGET_HSV[np.newaxis, :, 2]
-    distances = np.sqrt((2.0 * diff_h) ** 2 + diff_s**2 + (0.2 * diff_v) ** 2)
-    nearest_target_indexes = np.argmin(distances, axis=1)
-    valid_pixels = (np.min(distances, axis=1) < 90.0) & (pixels[:, 2] >= min_value)
-    valid_indexes = nearest_target_indexes[valid_pixels]
-    if len(valid_indexes) < 5:
-        return UNKNOWN_COLOR
-    if len(valid_indexes) / len(pixels) < min_valid_fraction:
-        return UNKNOWN_COLOR
+def _pixel_labels(pixels: np.ndarray, min_value: float) -> np.ndarray:
+    h, s, v = cv2.split(cv2.cvtColor(pixels, cv2.COLOR_BGR2HSV))
+    labels = _HUE_LABEL[h]
+    # The empty tongue is mauve, with little saturation. Do not let it
+    # compete as a purple ball while the launcher reloads.
+    labels[s < 90] = 0
+    labels[(s <= 78) & (v >= 135) & ((h < 40) | (h > 169) | (s < 20))] = _WHITE
+    labels[v < max(76, min_value)] = 0
+    return labels
 
-    color_counts = Counter(TARGET_LABELS[index] for index in valid_indexes)
-    dominant_color, dominant_count = color_counts.most_common(1)[0]
-    if dominant_count / len(valid_indexes) < min_dominant_fraction:
-        return UNKNOWN_COLOR
-    return dominant_color
+
+def classify_track_colors(frame: np.ndarray, centers: list[tuple[int, int]]) -> list[str]:
+    """Vote over all track disks in one HSV conversion and one histogram."""
+    radius = 13
+    size = radius * 2 + 1
+    colors = [UNKNOWN_COLOR] * len(centers)
+    patches = []
+    indices = []
+    height, width = frame.shape[:2]
+    for i, (x, y) in enumerate(centers):
+        if radius <= x < width - radius and radius <= y < height - radius:
+            patches.append(frame[y - radius : y + radius + 1, x - radius : x + radius + 1])
+            indices.append(i)
+        else:
+            colors[i] = classify_entity_color(
+                frame,
+                x,
+                y,
+                radius=radius,
+                min_valid_fraction=0.25,
+                min_dominant_fraction=0.5,
+                reject_score_text=True,
+            )
+    if not indices:
+        return colors
+    disks = _pixel_labels(np.vstack(patches), 0.0).reshape(-1, size, size)[:, _circle_mask(radius)]
+    count, area = disks.shape
+    bins = len(_LABELS)
+    labels = disks + np.arange(count, dtype=np.int32)[:, None] * bins
+    hist = np.bincount(labels.ravel(), minlength=count * bins).reshape(count, bins)
+    hist[:, 0] = 0
+    valid = hist.sum(axis=1)
+    winners = hist.argmax(axis=1)
+    votes = hist[np.arange(count), winners]
+    accept = (valid >= area * 0.25) & (votes >= valid * 0.5)
+    accept &= (winners != _LABELS.index("yellow")) | (votes >= area * 0.45)
+    for i in np.flatnonzero(accept).tolist():
+        colors[indices[i]] = _LABELS[winners[i]]
+    return colors

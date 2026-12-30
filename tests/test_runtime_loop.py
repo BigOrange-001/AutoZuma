@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from autozuma.control.hotkeys import Hotkey, HotkeyControlState
+from autozuma.runtime.host import StaticHostFrameParams
 from autozuma.runtime.live import LiveStaticSessionParams
 from autozuma.runtime.loop import (
     LiveLoopParams,
@@ -13,7 +14,6 @@ from autozuma.runtime.loop import (
 )
 from autozuma.runtime.session import StaticSessionParams, StaticSessionState
 from autozuma.runtime.static_runtime import StaticRuntimeFrameParams
-from autozuma.runtime.host import StaticHostFrameParams
 
 
 def test_initial_live_loop_state_starts_safe_and_detecting():

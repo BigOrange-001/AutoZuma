@@ -10,6 +10,7 @@ import numpy as np
 from autozuma.core.models import Command, CommandType, ImageAsset, Point
 
 UI_TEMPLATE_MATCH_THRESHOLD = 0.75
+_NO_OP = Command(command_type=CommandType.NO_OP)
 
 
 @dataclass(frozen=True)
@@ -48,7 +49,7 @@ class UiAutomationFrameResult:
 
     state: UiAutomationState
     detection_result: UiDetectionResult | None = None
-    command: Command = Command(command_type=CommandType.NO_OP)
+    command: Command = _NO_OP
     should_skip_gameplay: bool = False
     reset_session: bool = False
 

@@ -23,7 +23,11 @@ from autozuma.runtime.debug import (
     render_static_session_overlay,
 )
 from autozuma.runtime.modes import RuntimeModeUpdate, initial_runtime_mode_state
-from autozuma.runtime.session import StaticSessionFrameResult, StaticSessionPhase, StaticSessionState
+from autozuma.runtime.session import (
+    StaticSessionFrameResult,
+    StaticSessionPhase,
+    StaticSessionState,
+)
 
 
 def test_file_debug_output_writes_only_overlay_in_debug_root_for_detection_state(tmp_path):

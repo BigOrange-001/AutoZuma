@@ -8,11 +8,11 @@ from pathlib import Path
 
 from autozuma.project_paths import project_path
 
-
 DEFAULT_RUNTIME_VALUES: dict[str, float] = {
-    "n_fire_cooldown": 0.35,
-    "r_fire_cooldown": 0.59,
-    "e_fire_cooldown": 0.6,
+    "speedrun": 1.0,
+    "n_fire_cooldown": 0.19,
+    "r_fire_cooldown": 0.19,
+    "e_fire_cooldown": 0.19,
     "n_m_gap": 23.23,
     "r_m_gap": 22.0,
     "e_m_gap": 40.0,
@@ -50,8 +50,8 @@ DEFAULT_RUNTIME_VALUES: dict[str, float] = {
     "gap_priority_th": 300.0,
     "rescue_th": 400.0,
     "endgame_spawn_th": 152.08,
-    "track_start_exclude": 128.12,
-    "track_end_exclude": 100.0,
+    "track_start_exclude": 66.0,
+    "track_end_exclude": 64.0,
 }
 
 
@@ -103,8 +103,7 @@ def save_runtime_values_to_ini(path: Path | str, values: Mapping[str, float]) ->
     config = configparser.ConfigParser()
     config.optionxform = str.lower
     config["STRATEGY"] = {
-        key.lower(): str(float(value))
-        for key, value in sorted(_normalize_mapping(values).items())
+        key.lower(): str(float(value)) for key, value in sorted(_normalize_mapping(values).items())
     }
     config_path = Path(path)
     config_path.parent.mkdir(parents=True, exist_ok=True)
